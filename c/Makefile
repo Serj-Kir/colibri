@@ -1663,6 +1663,16 @@ endif
 olmoe$(EXE): olmoe.c $(CHAIN_CUDA_OBJ) $(VK_OBJ) $(VK_SPV) .build-config
 	$(CC) $(CFLAGS) olmoe.c $(CHAIN_CUDA_OBJ) $(VK_OBJ) -o olmoe$(EXE) $(LDFLAGS)
 
+# Granite dense GGUF engine (granite.c: TwIL-8B and other GraniteForCausalLM
+# GGUFs). CPU only: the weights stay memory-mapped and every row kernel is the
+# shared ggml_quants.h one, so no GPU objects link here.
+ifneq ($(EXE),)
+.PHONY: granite
+granite: granite$(EXE)
+endif
+granite$(EXE): granite.c .build-config
+	$(CC) $(CFLAGS) granite.c -o granite$(EXE) $(LDFLAGS)
+
 # Qwen3.6-35B-A3B engine (hybrid Gated Attention + Gated DeltaNet + streaming
 # MoE). With CUDA=1 the optional VRAM expert tier (qwen36_tier.c) is compiled
 # in and reuses the shared CUDA backend; without it the engine is CPU-only
