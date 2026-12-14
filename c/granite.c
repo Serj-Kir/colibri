@@ -563,6 +563,15 @@ static void feed(Forward *f, const int *ids, int n, int pos0) {
 
 static volatile sig_atomic_t g_intr = 0;
 static void on_sigint(int sig) { (void)sig; g_intr = 1; }
+static void granite_sigint_arm(void) {
+#ifdef _WIN32
+    signal(SIGINT, on_sigint);
+#else
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigint; sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+#endif
+}
 
 typedef struct {
     int (*control)(void *ctx);        /* 0 none, 1 graceful stop, 2 cancel */
@@ -800,9 +809,7 @@ static void legacy_end_stat(int tok, double tps, int prompt_tokens, const char *
 static int serve_legacy_loop(Forward *f) {
     Model *m = f->m;
     coli_serve_stdio_init();
-    struct sigaction sa; memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_sigint;
-    sigaction(SIGINT, &sa, NULL);
+    granite_sigint_arm();
     {
         Cfg c0; memset(&c0, 0, sizeof c0);
         stops_arm_tok(&c0, m->eos_id, &m->tok);
@@ -964,9 +971,7 @@ int main(int argc, char **argv) {
             m.layers, m.hidden, m.vocab, m.ctx, ctx, mapped_mb / 1000.0);
     const char *serve = getenv("SERVE");
     if (serve && serve[0] == '1') {
-        struct sigaction sa; memset(&sa, 0, sizeof sa);
-        sa.sa_handler = on_sigint; sigemptyset(&sa.sa_mask);
-        sigaction(SIGINT, &sa, NULL);
+        granite_sigint_arm();
         const char *batch = getenv("SERVE_BATCH");
         if (batch && batch[0] == '1') return serve_mux_loop(&f);
         return serve_legacy_loop(&f);
