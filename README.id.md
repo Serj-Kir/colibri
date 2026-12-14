@@ -236,6 +236,7 @@ yang dicantumkan Hugging Face untuk setiap repository.
 | **Inkling-2-Mini** UD-Q4_K_XL: chat, gambar dan tool, Apache 2.0 (GGUF dari unsloth) | `inkling2-mini` | 18 GB | 6 / 21 GB | CUDA, Vulkan | 40.9-41.1 tok/s dengan CUDA, 39.2-39.4 dengan Vulkan, 8.0-8.1 di CPU (D) |
 | Inkling-2-Mini UD-IQ2_XXS: sama dengan pakar 2-bit, untuk 8 hingga 16 GB | `inkling2-mini-iq2` | 9 GB | 4 / 12 GB | CUDA, Vulkan | 46.3-46.5 tok/s dengan CUDA, 46.0-46.2 dengan Vulkan, 8.4 di CPU (D) |
 | **Qwen-Image-2.1**: teks ke gambar, lisensi nonkomersial; dengan RAM lebih kecil, [GGUF-nya](docs/qwen-image.md#gguf-unsloth): 10 GB di disk, puncak 5.9 GB | `qwen-image-2.1` | 33 GB | 12 / 18 GB | Vulkan | satu gambar 768x512 dalam 2 min 40 s (8 core Zen 4, CPU) |
+| **TwIL-8B**: Granite 4.2 8B dense, reasoning and tools (webAI's GRPO fine-tune of granite-4.2-8b) | `twil-8b` | 5.3 GB | 10 / 16 GB | CPU | |
 
 **Model besar, yang pakarnya melakukan streaming dari disk** (disk menentukan
 kecepatan: drive NVMe yang cepat paling membantu)

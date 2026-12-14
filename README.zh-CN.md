@@ -149,6 +149,7 @@ Starting colibri
 | **Inkling-2-Mini** UD-Q4_K_XL：聊天、图片和工具调用，Apache 2.0（unsloth 的 GGUF） | `inkling2-mini` | 18 GB | 6 / 21 GB | CUDA、Vulkan | CUDA 40.9-41.1 tok/s，Vulkan 39.2-39.4，CPU 8.0-8.1（D） |
 | Inkling-2-Mini UD-IQ2_XXS：同一模型，专家为 2 位，适合 8 到 16 GB | `inkling2-mini-iq2` | 9 GB | 4 / 12 GB | CUDA、Vulkan | CUDA 46.3-46.5 tok/s，Vulkan 46.0-46.2，CPU 8.4（D） |
 | **Qwen-Image-2.1**：文生图，非商业许可；内存较少时用[它的 GGUF](docs/qwen-image.md#gguf-unsloth)：磁盘 10 GB，峰值 5.9 GB | `qwen-image-2.1` | 33 GB | 12 / 18 GB | Vulkan | 一张 768x512 的图片用时 2 分 40 秒（8 个 Zen 4 核心，CPU） |
+| **TwIL-8B**: Granite 4.2 8B dense, reasoning and tools (webAI's GRPO fine-tune of granite-4.2-8b) | `twil-8b` | 5.3 GB | 10 / 16 GB | CPU | |
 
 **大模型，专家从磁盘流式读取**（速度由磁盘决定：快速的 NVMe 硬盘帮助最大）
 

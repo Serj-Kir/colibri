@@ -226,6 +226,7 @@ die, die Hugging Face für jedes Repository angibt.
 | **Inkling-2-Mini** UD-Q4_K_XL: Chat, Bilder und Tools, Apache 2.0 (GGUF von unsloth) | `inkling2-mini` | 18 GB | 6 / 21 GB | CUDA, Vulkan | 40.9-41.1 tok/s mit CUDA, 39.2-39.4 mit Vulkan, 8.0-8.1 auf der CPU (D) |
 | Inkling-2-Mini UD-IQ2_XXS: dasselbe mit 2-Bit-Experten, für 8 bis 16 GB | `inkling2-mini-iq2` | 9 GB | 4 / 12 GB | CUDA, Vulkan | 46.3-46.5 tok/s mit CUDA, 46.0-46.2 mit Vulkan, 8.4 auf der CPU (D) |
 | **Qwen-Image-2.1**: Text zu Bild, nicht kommerzielle Lizenz; mit weniger RAM [seine GGUFs](docs/qwen-image.md#gguf-unsloth): 10 GB auf der Platte, 5.9 GB Spitze | `qwen-image-2.1` | 33 GB | 12 / 18 GB | Vulkan | ein Bild 768x512 in 2 min 40 s (8 Zen-4-Kerne, CPU) |
+| **TwIL-8B**: Granite 4.2 8B dense, reasoning and tools (webAI's GRPO fine-tune of granite-4.2-8b) | `twil-8b` | 5.3 GB | 10 / 16 GB | CPU | |
 
 **Große Modelle, deren Experts von der Festplatte gestreamt werden** (die Festplatte
 bestimmt die Geschwindigkeit: eine schnelle NVMe hilft am meisten)

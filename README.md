@@ -19,11 +19,11 @@ parameters uses only a small part of itself for each token, so colibri keeps
 that part in RAM and reads the rest, the experts, from the disk when the model
 asks for them. Pure C, one file per model family, no GPU required.
 
-Thirteen engines run today. Ten are for language models: **GLM-5.2/5.3** (which
+Fourteen engines run today. Eleven are for language models: **GLM-5.2/5.3** (which
 also runs **Mistral-Large-4**), **GLM-5.3-Flash**, **Inkling**, **Kimi K3** (and K3.1 Pro),
 **DeepSeek V4 Flash**, **DeepSeek V4.1 Flash**, **MiMo-V2.6 Flash** (and Pro),
 **Qwen3.8-Flash-Next** (which also runs **Qwen4-35B-A3B**), **Qwen3.6** (which also runs Qwen3-Coder, the dense
-Qwen3.8-27B, **Flint**, **Muse Spark Open** and **LFM3-VL**) and **OLMoE**. One
+Qwen3.8-27B, **Flint**, **Muse Spark Open** and **LFM3-VL**), **OLMoE** and **Granite (TwIL-8B)**. One
 draws pictures: **Qwen-Image-2.1**. Two answer decisions: **Laya** and
 **GLiNER2.5-Decide**, with a third decision model, **Clef**, on the Qwen3.6
 engine. The language models also run from the GGUF files already published,
@@ -226,6 +226,7 @@ downloads are the sizes Hugging Face lists for each repository.
 | Flint UD-Q3_K_XL: 3-bit experts, for 16 to 24 GB of RAM | `flint-q3` | 18 GB | 7 / 21 GB | CUDA, Vulkan | 115.8-119.2 tok/s with CUDA, 102.1-106.9 with Vulkan, a 2.5K-token prompt at 2995 and 2656 tok/s (D); 16.6-24.3 on the CPU (A) |
 | Ternary-Bonsai-2-9B: the same at 9B | `bonsai-9b` | 2.6 GB | 4 / 6 GB | CUDA, Vulkan | 100.9-105.2 tok/s with CUDA, 56.8-60.5 with Vulkan (D); 21.6-23.3 on the CPU (A) |
 | Ternary-Bonsai-2-4B: the same at 4B | `bonsai-4b` | 1.2 GB | 3 / 4 GB | CUDA, Vulkan | 175.7-183.0 tok/s with CUDA, 109.2-110.6 with Vulkan (D); 34.8-39.2 on the CPU (A) |
+| **TwIL-8B**: Granite 4.2 8B dense, reasoning and tools (webAI's GRPO fine-tune of granite-4.2-8b) | `twil-8b` | 5.3 GB | 10 / 16 GB | CPU | |
 | **Qwen-Image-2.1**: text to picture, non-commercial licence; with less RAM, [its GGUFs](docs/qwen-image.md#gguf-unsloth): 10 GB on disk, a 5.9 GB peak | `qwen-image-2.1` | 33 GB | 12 / 18 GB | CUDA, Vulkan | one 768x512 picture in 2 min 40 s (8 Zen 4 cores, CPU); its int8 transformer 0.79 s a 512x512 step with CUDA (D) |
 
 **Large models, whose experts stream from the disk** (the disk sets the speed:

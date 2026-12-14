@@ -149,6 +149,7 @@ Mixture-of-Experts モデルは、ディスク上では巨大でも、1 トー�
 | **Inkling-2-Mini** UD-Q4_K_XL：チャット、画像、ツール、Apache 2.0（unsloth の GGUF） | `inkling2-mini` | 18 GB | 6 / 21 GB | CUDA、Vulkan | CUDA で 40.9-41.1 tok/s、Vulkan で 39.2-39.4、CPU で 8.0-8.1（D） |
 | Inkling-2-Mini UD-IQ2_XXS：同じモデルを 2 ビットのエキスパートで、8-16 GB 向け | `inkling2-mini-iq2` | 9 GB | 4 / 12 GB | CUDA、Vulkan | CUDA で 46.3-46.5 tok/s、Vulkan で 46.0-46.2、CPU で 8.4（D） |
 | **Qwen-Image-2.1**：テキストから画像、非商用ライセンス。RAM が少ないときは [GGUF](docs/qwen-image.md#gguf-unsloth)：ディスク 10 GB、ピーク 5.9 GB | `qwen-image-2.1` | 33 GB | 12 / 18 GB | Vulkan | 768x512 の画像 1 枚に 2 分 40 秒（Zen 4 の 8 コア、CPU） |
+| **TwIL-8B**: Granite 4.2 8B dense, reasoning and tools (webAI's GRPO fine-tune of granite-4.2-8b) | `twil-8b` | 5.3 GB | 10 / 16 GB | CPU | |
 
 **大きなモデル：エキスパートをディスクからストリーミングします**（速度を決めるのはディスクで、高速な NVMe ドライブが最も効果的です）
 
