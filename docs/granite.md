@@ -30,7 +30,10 @@ Q4_K_M and links it the same way.
   `COLI_CUDA=1`, the GGUF block matmuls run on the card instead (weights
   uploaded once as the file's blocks, activations host-side, per-matrix CPU
   fallback when the card cannot take a matrix); the setup offers that build
-  when an NVIDIA card and toolkit are present.
+  when an NVIDIA card and toolkit are present. Measured on the balanced
+  Q4_K_M with an RTX 2060 SUPER (8 GB, sm_75) and an i7-2600: 13.2 tok/s
+  decode and 696-token prefill in 41 s on CUDA, against 0.36 tok/s and 1038 s
+  on the CPU alone.
 - One conversation at a time (`concurrent=1`): prompt tokens are matched
   against the resident history and only the new tail is prefilled.
 - Context defaults to 4096 (`CTX` raises it; the file carries 131072). The KV
