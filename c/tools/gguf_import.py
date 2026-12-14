@@ -28,7 +28,7 @@ unsloth's Inkling-2-Mini files -> inkling engine), inkling2_loop (Inkling-2-Mini
 lays it out, unsloth's Mainline_Support files -> inkling engine), glm5-next (GLM-5.3-Flash ->
 glm53 engine), glm-dsa (GLM-5.2 / GLM-5.3 -> colibri engine), mimo2 (MiMo-V2.6 -> mimo engine),
 deepseek41 (DeepSeek V4.1 Flash, files with the config whole and the published K-quant and IQ ones ->
-deepseek_v41 engine), olmoe (OLMoE -> olmoe engine). Qwen-Image-2.1's denoiser (unsloth's GGUFs, no
+deepseek_v41 engine), olmoe (OLMoE -> olmoe engine), granite (Granite 4.x dense, TwIL-8B -> granite engine). Qwen-Image-2.1's denoiser (unsloth's GGUFs, no
 metadata: recognized by its tensors -> qwenimage engine), with a Qwen3-VL-8B-Instruct GGUF as its
 text encoder (--text-encoder) and the VAE's safetensors (--vae).
 
@@ -1122,6 +1122,38 @@ def olmoe_config(meta, tensors, overrides=None):
     return cfg, layers
 
 
+def granite_config(meta, tensors, overrides=None):
+    """Granite dense (llama.cpp's granite: Granite 4.x / TwIL-8B) as the granite engine's
+    config.json. The multipliers are the checkpoint's own (granite.attention.scale is the
+    trained 1/head_dim the engine applies as the softmax scale); the engine reads them
+    from the GGUF metadata, this copy is for the gateway and the planner."""
+    p = "granite."
+    need = lambda k: meta[p + k] if (p + k) in meta else sys.exit(f"GGUF metadata lacks {p + k}")
+    layers = int(need("block_count"))
+    emb = tensors.get("token_embd.weight") or sys.exit("GGUF has no token_embd.weight")
+    cfg = {
+        "model_type": "granite", "architectures": ["GraniteForCausalLM"],
+        "hidden_size": int(need("embedding_length")),
+        "num_hidden_layers": layers,
+        "num_attention_heads": int(need("attention.head_count")),
+        "num_key_value_heads": int(meta.get(p + "attention.head_count_kv", need("attention.head_count"))),
+        "head_dim": int(meta.get(p + "rope.dimension_count", int(need("embedding_length")) // int(need("attention.head_count")))),
+        "intermediate_size": int(need("feed_forward_length")),
+        "vocab_size": int(meta.get(p + "vocab_size", emb["dims"][1])),
+        "rms_norm_eps": float(meta.get(p + "attention.layer_norm_rms_epsilon", 1e-5)),
+        "max_position_embeddings": int(meta.get(p + "context_length", 4096)),
+        "rope_theta": float(meta.get(p + "rope.freq_base", 10000.0)),
+        "attention_multiplier": float(meta.get(p + "attention.scale", 0.0)),
+        "embedding_multiplier": float(meta.get(p + "embedding_scale", 1.0)),
+        "residual_multiplier": float(meta.get(p + "residual_scale", 1.0)),
+        "logits_scaling": float(meta.get(p + "logit_scale", 1.0)),
+        "tie_word_embeddings": "output.weight" not in tensors,
+        "hidden_act": "silu",
+        "bos_token_id": meta.get("tokenizer.ggml.bos_token_id"), "eos_token_id": meta.get("tokenizer.ggml.eos_token_id"),
+    }
+    return cfg, layers
+
+
 def qwen4exp_config(meta, tensors, overrides=None):
     """Qwen3.8-Flash-Next / Qwen4-35B-A3B (llama.cpp's qwen4exp / qwen4moe) as the qwen38
     engine's config.json. The PLE table is one tensor here (per_layer_token_embd), so
@@ -1210,8 +1242,8 @@ def qwen4exp_config(meta, tensors, overrides=None):
     return cfg, layers
 
 
-COPY_UNREAD = {"qwen4exp", "qwen4moe"}   # their engine does not read the colibri container (copy mode)
-ARCHES = {"qwen35moe": qwen35moe_config, "qwen35": qwen35_config, "qwen3moe": qwen3moe_config, "qwen3": qwen3_config, "flint": flint_config, "muse-spark": muse_config, "lfm3": lfm3_config, "deepseek4": deepseek4_config, "inkling": inkling_config, "inkling2": inkling2_config, "inkling2_loop": inkling2_loop_config, "glm5-next": glm5next_config, "glm-dsa": glmdsa_config, "mistral-large4": mistral_large4_config, "mimo2": mimo2_config, "deepseek41": deepseek41_config, "kimi-k3": kimik3_config, "olmoe": olmoe_config, "qwen4exp": qwen4exp_config, "qwen4moe": qwen4exp_config}
+COPY_UNREAD = {"qwen4exp", "qwen4moe", "granite"}   # their engine does not read the colibri container (copy mode)
+ARCHES = {"qwen35moe": qwen35moe_config, "qwen35": qwen35_config, "qwen3moe": qwen3moe_config, "qwen3": qwen3_config, "flint": flint_config, "muse-spark": muse_config, "lfm3": lfm3_config, "deepseek4": deepseek4_config, "inkling": inkling_config, "inkling2": inkling2_config, "inkling2_loop": inkling2_loop_config, "glm5-next": glm5next_config, "glm-dsa": glmdsa_config, "mistral-large4": mistral_large4_config, "mimo2": mimo2_config, "deepseek41": deepseek41_config, "kimi-k3": kimik3_config, "olmoe": olmoe_config, "qwen4exp": qwen4exp_config, "qwen4moe": qwen4exp_config, "granite": granite_config}
 
 # unsloth ships Qwen3.8-Flash-Next's MTP head apart, in an MTP/ folder of the repository:
 # shared-* borrow token_embd and output from the model (the engine always does), the
