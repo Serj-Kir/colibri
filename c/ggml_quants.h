@@ -27,7 +27,7 @@
 #include "ggml_grids.h"
 #include "fma_compat.h"   /* coli_fmaf_exact: gq_dot_i8's min correction without libm (#2882) */
 
-#if defined(__AVX2__) || defined(__F16C__)
+#if defined(__AVX2__) || defined(__F16C__) || defined(__SSE4_1__) || defined(__SSSE3__) || defined(__AV__)
 #include <immintrin.h>
 #endif
 #if defined(_MSC_VER) && defined(__AVX2__)
@@ -625,6 +625,11 @@ static int gq_dequant_row(int t, const uint8_t *src, float *dst, int64_t n) {
             __m256i u = _mm256_slli_epi32(_mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(src + 2 * i))), 16);
             _mm256_storeu_ps(dst + i, _mm256_castsi256_ps(u));
         }
+#elif defined(__SSE4_1__)
+        for (; i + 4 <= n; i += 4) {
+            __m128i u = _mm_slli_epi32(_mm_cvtepu16_epi32(_mm_loadl_epi64((const __m128i *)(src + 2 * i))), 16);
+            _mm_storeu_ps(dst + i, _mm_castsi128_ps(u));
+        }
 #endif
         for (; i < n; i++) dst[i] = gq_bf16(gq_rd16(src + 2 * i));
         return 0;
@@ -656,6 +661,21 @@ static inline float gq_dot_f32(const float *a, const float *b, int64_t n) {
     float r = _mm_cvtss_f32(h);
     for (; i < n; i++) r += a[i] * b[i];
     return r;
+#elif defined(__AV__)
+    /* AVX without FMA (Sandy Bridge): the same two 256-bit chains and tree,
+     * mul+add where AVX2 has FMA. */
+    __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        s0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)), s0);
+        s1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8)), s1);
+    }
+    s0 = _mm256_add_ps(s0, s1);
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s0), _mm256_extractf128_ps(s0, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
+    float r = _mm_cvtss_f32(h);
+    for (; i < n; i++) r += a[i] * b[i];
+    return r;
 #else
     float r = 0.f; for (int64_t i = 0; i < n; i++) r += a[i] * b[i]; return r;
 #endif
@@ -675,6 +695,29 @@ static inline void gq_dot_f32_x2(float out[2], const float *a, const float *b0, 
         s01 = _mm256_fmadd_ps(w1, _mm256_loadu_ps(b0 + i + 8), s01);
         s10 = _mm256_fmadd_ps(w0, _mm256_loadu_ps(b1 + i), s10);
         s11 = _mm256_fmadd_ps(w1, _mm256_loadu_ps(b1 + i + 8), s11);
+    }
+    s00 = _mm256_add_ps(s00, s01);
+    __m128 h0 = _mm_add_ps(_mm256_castps256_ps128(s00), _mm256_extractf128_ps(s00, 1));
+    h0 = _mm_add_ps(h0, _mm_movehl_ps(h0, h0)); h0 = _mm_add_ss(h0, _mm_movehdup_ps(h0));
+    float r0 = _mm_cvtss_f32(h0);
+    s10 = _mm256_add_ps(s10, s11);
+    __m128 h1 = _mm_add_ps(_mm256_castps256_ps128(s10), _mm256_extractf128_ps(s10, 1));
+    h1 = _mm_add_ps(h1, _mm_movehl_ps(h1, h1)); h1 = _mm_add_ss(h1, _mm_movehdup_ps(h1));
+    float r1 = _mm_cvtss_f32(h1);
+    for (; i < n; i++) { float w = a[i]; r0 += w * b0[i]; r1 += w * b1[i]; }
+    out[0] = r0; out[1] = r1;
+#elif defined(__AV__)
+    /* AVX without FMA: same chains and trees as above, mul+add. */
+    __m256 s00 = _mm256_setzero_ps(), s01 = _mm256_setzero_ps();
+    __m256 s10 = _mm256_setzero_ps(), s11 = _mm256_setzero_ps();
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        __m256 w0 = _mm256_loadu_ps(a + i);
+        __m256 w1 = _mm256_loadu_ps(a + i + 8);
+        s00 = _mm256_add_ps(_mm256_mul_ps(w0, _mm256_loadu_ps(b0 + i)), s00);
+        s01 = _mm256_add_ps(_mm256_mul_ps(w1, _mm256_loadu_ps(b0 + i + 8)), s01);
+        s10 = _mm256_add_ps(_mm256_mul_ps(w0, _mm256_loadu_ps(b1 + i)), s10);
+        s11 = _mm256_add_ps(_mm256_mul_ps(w1, _mm256_loadu_ps(b1 + i + 8)), s11);
     }
     s00 = _mm256_add_ps(s00, s01);
     __m128 h0 = _mm_add_ps(_mm256_castps256_ps128(s00), _mm256_extractf128_ps(s00, 1));
@@ -733,6 +776,29 @@ static inline float gq_dot_bf16_f32(const uint8_t *w, const float *b, int64_t n)
     }
     s0 = _mm256_add_ps(s0, s1);
     __m128 h = _mm_add_ps(_mm256_castps256_ps128(s0), _mm256_extractf128_ps(s0, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
+    float r = _mm_cvtss_f32(h);
+    if (i < n) {
+        float tail[16];
+        int64_t m = n - i;
+        for (int64_t k = 0; k < m; k++) tail[k] = gq_bf16(gq_rd16(w + 2 * (i + k)));
+        for (int64_t k = 0; k < m; k++) r += tail[k] * b[i + k];
+    }
+    return r;
+#elif defined(__SSE4_1__)
+    /* BF16 widening is a shift; in 128 bit it is two cvtepu16 per 8 elements
+     * (SSE4.1), mul+add (no FMA on Sandy Bridge), same tail as AVX2. */
+    __m128 s0 = _mm_setzero_ps(), s1 = _mm_setzero_ps();
+    int64_t i = 0;
+#define GQ_BF16_4(off) _mm_castsi128_ps(_mm_slli_epi32(_mm_cvtepu16_epi32(_mm_loadl_epi64((const __m128i *)(w + 2 * (off)))), 16))
+    for (; i + 16 <= n; i += 16) {
+        s0 = _mm_add_ps(_mm_mul_ps(GQ_BF16_4(i), _mm_loadu_ps(b + i)), s0);
+        s1 = _mm_add_ps(_mm_mul_ps(GQ_BF16_4(i + 4), _mm_loadu_ps(b + i + 4)), s1);
+        s0 = _mm_add_ps(_mm_mul_ps(GQ_BF16_4(i + 8), _mm_loadu_ps(b + i + 8)), s0);
+        s1 = _mm_add_ps(_mm_mul_ps(GQ_BF16_4(i + 12), _mm_loadu_ps(b + i + 12)), s1);
+    }
+#undef GQ_BF16_4
+    __m128 h = _mm_add_ps(s0, s1);
     h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
     float r = _mm_cvtss_f32(h);
     if (i < n) {
@@ -1072,6 +1138,17 @@ GQ_SB_FN __m256i gq_sbk_q2_k(const uint8_t *b, int ib, float *s, float *m) {
             sw[2 * ib] = s2[0]; sw[2 * ib + 1] = s2[1]; mw[2 * ib] = mw[2 * ib + 1] = 0.f; } \
         return; }
 #endif
+#if defined(__SSE4_1__) && !defined(__AVX2__) && !defined(__ARM_NEON)
+/* Sixteen grid bytes times their ±1 signs in 128 bit (the NEON cases' vmul_s8
+ * pairwise): a sign byte of -1 becomes a 0xFF mask and (v ^ m) - m negates
+ * exactly where set (the grids hold no -128 — and the identity is exact even
+ * there, in two's complement). */
+static inline void gq_grid16_sse(int8_t *dst, const uint8_t *grid16, const int8_t *sign16) {
+    __m128i v = _mm_loadu_si128((const __m128i *)grid16);
+    __m128i m = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)sign16), _mm_set1_epi8(-1));
+    _mm_storeu_si128((__m128i *)dst, _mm_sub_epi8(_mm_xor_si128(v, m), m));
+}
+#endif
 GQ_EXACT_FN static void gq_ublk(int t, const uint8_t *b, int8_t *w, float *sw, float *mw) {
     GQ_EXACT_BEGIN
 #if defined(__AVX2__)
@@ -1254,6 +1331,222 @@ GQ_EXACT_FN static void gq_ublk(int t, const uint8_t *b, int8_t *w, float *sw, f
             vst1q_s8(w + 128 * c + 32 + 16 * h, vreinterpretq_s8_u8(vandq_u8(vshrq_n_u8(q, 2), m3)));
             vst1q_s8(w + 128 * c + 64 + 16 * h, vreinterpretq_s8_u8(vandq_u8(vshrq_n_u8(q, 4), m3)));
             vst1q_s8(w + 128 * c + 96 + 16 * h, vreinterpretq_s8_u8(vshrq_n_u8(q, 6)));
+        }
+        return; }
+    default: break;
+    }
+#elif defined(__SSE4_1__)
+    /* The same vector unpack in 128 bit for CPUs with SSE4.1 but no AVX2
+     * (Sandy Bridge): same integers and scales as the AVX2/NEON cases above.
+     * Per-byte shifts NEON has natively are epi16 shifts plus a nibble mask
+     * here, which isolates the same bits. Types without a case keep the
+     * scalar switch below. */
+    switch (t) {
+    case GQ_Q4_K: case GQ_Q5_K: {
+        const float d = gq_f16(gq_rd16(b)), dmin = gq_f16(gq_rd16(b + 2));
+        const uint8_t *sc = b + 4; const uint8_t *qs = t == GQ_Q4_K ? b + 16 : b + 48;
+        for (int g = 0; g < 8; g++) { int s, m; gq_scale_min_k4(sc, g, &s, &m); gq_set_g(sw, mw, 2 * g, 2, d * (float)s, dmin * (float)m); }
+        const __m128i m4 = _mm_set1_epi8(0x0F), sixteen = _mm_set1_epi8(16);
+        __m128i qh0 = _mm_setzero_si128(), qh1 = _mm_setzero_si128();
+        if (t == GQ_Q5_K) { qh0 = _mm_loadu_si128((const __m128i *)(b + 16)); qh1 = _mm_loadu_si128((const __m128i *)(b + 32)); }
+        for (int c = 0; c < 4; c++) {
+            for (int h = 0; h < 2; h++) {
+                __m128i v = _mm_loadu_si128((const __m128i *)(qs + 32 * c + 16 * h));
+                __m128i lo = _mm_and_si128(v, m4), hi = _mm_and_si128(_mm_srli_epi16(v, 4), m4);
+                if (t == GQ_Q5_K) {
+                    __m128i qh = h ? qh1 : qh0;
+                    __m128i b0 = _mm_set1_epi8((char)(1 << (2 * c))), b1 = _mm_set1_epi8((char)(1 << (2 * c + 1)));
+                    lo = _mm_or_si128(lo, _mm_and_si128(_mm_cmpeq_epi8(_mm_and_si128(qh, b0), b0), sixteen));
+                    hi = _mm_or_si128(hi, _mm_and_si128(_mm_cmpeq_epi8(_mm_and_si128(qh, b1), b1), sixteen));
+                }
+                _mm_storeu_si128((__m128i *)(w + 64 * c + 16 * h), lo);
+                _mm_storeu_si128((__m128i *)(w + 64 * c + 32 + 16 * h), hi);
+            }
+        }
+        return; }
+    case GQ_Q6_K: {
+        const uint8_t *ql = b, *qhp = b + 128; const int8_t *sc = (const int8_t *)(b + 192);
+        const float d = gq_f16(gq_rd16(b + 208));
+        for (int g = 0; g < 16; g++) { sw[g] = d * (float)sc[g]; mw[g] = 0.f; }
+        const __m128i m4 = _mm_set1_epi8(0x0F), m3 = _mm_set1_epi8(3), m32 = _mm_set1_epi8(32);
+        for (int c = 0; c < 2; c++) for (int h = 0; h < 2; h++) {
+            __m128i a = _mm_loadu_si128((const __m128i *)(ql + 64 * c + 16 * h));
+            __m128i bq = _mm_loadu_si128((const __m128i *)(ql + 64 * c + 32 + 16 * h));
+            __m128i q = _mm_loadu_si128((const __m128i *)(qhp + 32 * c + 16 * h));
+            #define GQ6N(L, H) _mm_sub_epi8(_mm_or_si128(L, _mm_slli_epi16(H, 4)), m32)
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 16 * h),      GQ6N(_mm_and_si128(a, m4),  _mm_and_si128(q, m3)));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 32 + 16 * h), GQ6N(_mm_and_si128(bq, m4), _mm_and_si128(_mm_srli_epi16(q, 2), m3)));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 64 + 16 * h), GQ6N(_mm_and_si128(_mm_srli_epi16(a, 4), m4),  _mm_and_si128(_mm_srli_epi16(q, 4), m3)));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 96 + 16 * h), GQ6N(_mm_and_si128(_mm_srli_epi16(bq, 4), m4), _mm_and_si128(_mm_srli_epi16(q, 6), m3)));
+            #undef GQ6N
+        }
+        return; }
+    case GQ_Q4_0: {
+        const float d = gq_f16(gq_rd16(b));
+        const __m128i m = _mm_set1_epi8(0x0F), v = _mm_loadu_si128((const __m128i *)(b + 2)), e8 = _mm_set1_epi8(8);
+        _mm_storeu_si128((__m128i *)w, _mm_sub_epi8(_mm_and_si128(v, m), e8));
+        _mm_storeu_si128((__m128i *)(w + 16), _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(v, 4), m), e8));
+        gq_set_g(sw, mw, 0, 2, d, 0.f); return; }
+    case GQ_IQ4_NL: case GQ_MXFP4: {
+        const int nl = t == GQ_IQ4_NL;
+        const float d = nl ? gq_f16(gq_rd16(b)) : gq_e8m0_half(b[0]);
+        const __m128i tab = _mm_loadu_si128((const __m128i *)(nl ? GGML_KVALUES_IQ4NL : GGML_KVALUES_MXFP4));
+        const __m128i m4 = _mm_set1_epi8(0x0F), v = _mm_loadu_si128((const __m128i *)(b + (nl ? 2 : 1)));
+        _mm_storeu_si128((__m128i *)w, _mm_shuffle_epi8(tab, _mm_and_si128(v, m4)));
+        _mm_storeu_si128((__m128i *)(w + 16), _mm_shuffle_epi8(tab, _mm_and_si128(_mm_srli_epi16(v, 4), m4)));
+        gq_set_g(sw, mw, 0, 2, d, 0.f); return; }
+    case GQ_NVFP4: {
+        const __m128i tab = _mm_loadu_si128((const __m128i *)GGML_KVALUES_MXFP4), m = _mm_set1_epi8(0x0F);
+        for (int h = 0; h < 2; h++) {
+            const __m128i v = _mm_loadu_si128((const __m128i *)(b + 4 + 16 * h));
+            const __m128i lo = _mm_and_si128(v, m), hi = _mm_and_si128(_mm_srli_epi16(v, 4), m);
+            _mm_storeu_si128((__m128i *)(w + 32 * h), _mm_shuffle_epi8(tab, _mm_unpacklo_epi64(lo, hi)));
+            _mm_storeu_si128((__m128i *)(w + 32 * h + 16), _mm_shuffle_epi8(tab, _mm_unpackhi_epi64(lo, hi)));
+        }
+        for (int g = 0; g < 4; g++) { sw[g] = gq_ue4m3_half(b[g]); mw[g] = 0.f; }
+        return; }
+    case GQ_IQ4_XS: {
+        const float d = gq_f16(gq_rd16(b)); const uint16_t sh = gq_rd16(b + 2); const uint8_t *sl = b + 4, *qs = b + 8;
+        const __m128i tab = _mm_loadu_si128((const __m128i *)GGML_KVALUES_IQ4NL), m4 = _mm_set1_epi8(0x0F);
+        for (int ib = 0; ib < 8; ib++) {
+            int ls = ((sl[ib >> 1] >> (4 * (ib & 1))) & 0x0F) | (((sh >> (2 * ib)) & 3) << 4);
+            gq_set_g(sw, mw, 2 * ib, 2, d * (float)(ls - 32), 0.f);
+            __m128i v = _mm_loadu_si128((const __m128i *)(qs + 16 * ib));
+            _mm_storeu_si128((__m128i *)(w + 32 * ib), _mm_shuffle_epi8(tab, _mm_and_si128(v, m4)));
+            _mm_storeu_si128((__m128i *)(w + 32 * ib + 16), _mm_shuffle_epi8(tab, _mm_and_si128(_mm_srli_epi16(v, 4), m4)));
+        }
+        return; }
+    case GQ_IQ2_XXS: {
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2;
+        for (int ib = 0; ib < 8; ib++) {
+            uint32_t a0 = gq_rd32(qs + 8 * ib), a1 = gq_rd32(qs + 8 * ib + 4);
+            gq_set_g(sw, mw, 2 * ib, 2, d * (0.5f + (float)(a1 >> 28)) * 0.25f, 0.f);
+            for (int l = 0; l < 4; l += 2) {
+                uint8_t gb[16], sb[16];
+                memcpy(gb, GGML_IQ2XXS_GRID + 8 * ((a0 >> (8 * l)) & 0xFF), 8);
+                memcpy(gb + 8, GGML_IQ2XXS_GRID + 8 * ((a0 >> (8 * (l + 1))) & 0xFF), 8);
+                memcpy(sb, GQ_SIGN8(GGML_KSIGNS_IQ2XS[(a1 >> (7 * l)) & 127]), 8);
+                memcpy(sb + 8, GQ_SIGN8(GGML_KSIGNS_IQ2XS[(a1 >> (7 * (l + 1))) & 127]), 8);
+                gq_grid16_sse(w + 32 * ib + 8 * l, gb, (const int8_t *)sb);
+            }
+        }
+        return; }
+    case GQ_IQ2_XS: {
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2, *sc = b + 66;
+        for (int k = 0; k < 32; k += 2) {
+            uint16_t q0 = gq_rd16(qs + 2 * k), q1 = gq_rd16(qs + 2 * (k + 1)); int si = k >> 1;
+            { int s = (sc[si >> 1] >> (4 * (si & 1))) & 0x0F; sw[si] = d * (0.5f + (float)s) * 0.25f; mw[si] = 0.f; }
+            uint8_t gb[16], sb[16];
+            memcpy(gb, GGML_IQ2XS_GRID + 8 * (q0 & 511), 8); memcpy(gb + 8, GGML_IQ2XS_GRID + 8 * (q1 & 511), 8);
+            memcpy(sb, GQ_SIGN8(GGML_KSIGNS_IQ2XS[q0 >> 9]), 8); memcpy(sb + 8, GQ_SIGN8(GGML_KSIGNS_IQ2XS[q1 >> 9]), 8);
+            gq_grid16_sse(w + 8 * k, gb, (const int8_t *)sb);
+        }
+        return; }
+    case GQ_IQ2_S: {
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2, *sg = b + 34, *qh = b + 66, *sc = b + 74;
+        for (int k = 0; k < 32; k += 2) {
+            int si = k >> 1;
+            { int s = (sc[si >> 1] >> (4 * (si & 1))) & 0x0F; sw[si] = d * (0.5f + (float)s) * 0.25f; mw[si] = 0.f; }
+            uint8_t gb[16], sb[16];
+            for (int h = 0; h < 2; h++) {
+                int kk = k + h;
+                int idx = qs[kk] | (((qh[kk >> 2] >> (2 * (kk & 3))) & 3) << 8);
+                memcpy(gb + 8 * h, GGML_IQ2S_GRID + 8 * idx, 8);
+                memcpy(sb + 8 * h, GQ_SIGN8(sg[kk]), 8);
+            }
+            gq_grid16_sse(w + 8 * k, gb, (const int8_t *)sb);
+        }
+        return; }
+    case GQ_IQ3_XXS: {
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2, *ss = b + 66;
+        for (int ib = 0; ib < 8; ib++) {
+            uint32_t a = gq_rd32(ss + 4 * ib);
+            gq_set_g(sw, mw, 2 * ib, 2, d * (0.5f + (float)(a >> 28)) * 0.5f, 0.f);
+            for (int l = 0; l < 4; l += 2) {
+                uint8_t gb[16], sb[16];
+                for (int h = 0; h < 4; h++) memcpy(gb + 4 * h, GGML_IQ3XXS_GRID + 4 * qs[8 * ib + 2 * l + h], 4);
+                memcpy(sb, GQ_SIGN8(GGML_KSIGNS_IQ2XS[(a >> (7 * l)) & 127]), 8);
+                memcpy(sb + 8, GQ_SIGN8(GGML_KSIGNS_IQ2XS[(a >> (7 * (l + 1))) & 127]), 8);
+                gq_grid16_sse(w + 32 * ib + 8 * l, gb, (const int8_t *)sb);
+            }
+        }
+        return; }
+    case GQ_IQ3_S: {
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2, *qh = b + 66, *sg = b + 74, *sc = b + 106;
+        for (int ib = 0; ib < 8; ib++) { int s = (sc[ib >> 1] >> (4 * (ib & 1))) & 0x0F; gq_set_g(sw, mw, 2 * ib, 2, d * (float)(1 + 2 * s), 0.f); }
+        for (int g8 = 0; g8 < 32; g8 += 2) {
+            uint8_t gb[16], sb[16];
+            for (int h = 0; h < 4; h++) { int k = 2 * (g8 + (h >> 1)) + (h & 1); int idx = qs[k] | (((qh[k >> 3] >> (k & 7)) & 1) << 8); memcpy(gb + 4 * h, GGML_IQ3S_GRID + 4 * idx, 4); }
+            memcpy(sb, GQ_SIGN8(sg[g8]), 8); memcpy(sb + 8, GQ_SIGN8(sg[g8 + 1]), 8);
+            gq_grid16_sse(w + 8 * g8, gb, (const int8_t *)sb);
+        }
+        return; }
+    case GQ_Q3_K: {
+        /* qs by shift plane like Q2_K, minus each element's high bit from hm:
+         * element 32-sh plane of chunk c reads bit 4c+sh of hm[j]. */
+        const uint8_t *hm = b, *qs = b + 32, *s = b + 96; const float d = gq_f16(gq_rd16(b + 108));
+        for (int k = 0; k < 16; k++) {
+            int l = k < 8 ? (s[k] & 0x0F) : (s[k - 8] >> 4);
+            int h = (s[8 + (k & 3)] >> (2 * (k >> 2))) & 3;
+            sw[k] = d * (float)((l | (h << 4)) - 32); mw[k] = 0.f;
+        }
+        const __m128i m3 = _mm_set1_epi8(3), m4b = _mm_set1_epi8(4);
+        for (int c = 0; c < 2; c++) {
+            __m128i q0 = _mm_loadu_si128((const __m128i *)(qs + 32 * c));
+            __m128i q1 = _mm_loadu_si128((const __m128i *)(qs + 32 * c + 16));
+            __m128i h0 = _mm_loadu_si128((const __m128i *)(hm));
+            __m128i h1 = _mm_loadu_si128((const __m128i *)(hm + 16));
+            for (int sh = 0; sh < 4; sh++) {
+                __m128i bit = _mm_set1_epi8((char)(1 << (4 * c + sh)));
+                __m128i corr0 = _mm_andnot_si128(_mm_cmpeq_epi8(_mm_and_si128(h0, bit), bit), m4b);
+                __m128i corr1 = _mm_andnot_si128(_mm_cmpeq_epi8(_mm_and_si128(h1, bit), bit), m4b);
+                _mm_storeu_si128((__m128i *)(w + 128 * c + 32 * sh), _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(q0, 2 * sh), m3), corr0));
+                _mm_storeu_si128((__m128i *)(w + 128 * c + 32 * sh + 16), _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(q1, 2 * sh), m3), corr1));
+            }
+        }
+        return; }
+    case GQ_Q4_1: {
+        const float d = gq_f16(gq_rd16(b)), m = gq_f16(gq_rd16(b + 2));
+        const __m128i mm = _mm_set1_epi8(0x0F), v = _mm_loadu_si128((const __m128i *)(b + 4));
+        _mm_storeu_si128((__m128i *)w, _mm_and_si128(v, mm));
+        _mm_storeu_si128((__m128i *)(w + 16), _mm_and_si128(_mm_srli_epi16(v, 4), mm));
+        gq_set_g(sw, mw, 0, 2, d, -m); return; }
+    case GQ_Q2_0: {
+        /* 2-bit codes, byte j holding elements 4j..4j+3: four shift planes,
+         * then a byte transpose back to element order. */
+        const float d = gq_f16(gq_rd16(b)); const uint8_t *qs = b + 2;
+        const __m128i v = _mm_loadu_si128((const __m128i *)qs);
+        const __m128i m3 = _mm_set1_epi8(3), one = _mm_set1_epi8(1);
+        __m128i p0 = _mm_sub_epi8(_mm_and_si128(v, m3), one);
+        __m128i p1 = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(v, 2), m3), one);
+        __m128i p2 = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(v, 4), m3), one);
+        __m128i p3 = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(v, 6), m3), one);
+        __m128i t0 = _mm_unpacklo_epi8(p0, p1), t1 = _mm_unpacklo_epi8(p2, p3);
+        __m128i t2 = _mm_unpackhi_epi8(p0, p1), t3 = _mm_unpackhi_epi8(p2, p3);
+        _mm_storeu_si128((__m128i *)w, _mm_unpacklo_epi16(t0, t1));
+        _mm_storeu_si128((__m128i *)(w + 16), _mm_unpackhi_epi16(t0, t1));
+        _mm_storeu_si128((__m128i *)(w + 32), _mm_unpacklo_epi16(t2, t3));
+        _mm_storeu_si128((__m128i *)(w + 48), _mm_unpackhi_epi16(t2, t3));
+        gq_set_g(sw, mw, 0, 4, d, 0.f); return; }
+    case GQ_Q2_K: {
+        const uint8_t *sc = b, *qs = b + 16; const float d = gq_f16(gq_rd16(b + 80)), dmin = gq_f16(gq_rd16(b + 82));
+        for (int g = 0; g < 16; g++) { sw[g] = d * (float)(sc[g] & 0xF); mw[g] = dmin * (float)(sc[g] >> 4); }
+        const __m128i m3 = _mm_set1_epi8(3);
+        for (int c = 0; c < 2; c++) for (int h = 0; h < 2; h++) {
+            __m128i q = _mm_loadu_si128((const __m128i *)(qs + 32 * c + 16 * h));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 16 * h),      _mm_and_si128(q, m3));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 32 + 16 * h), _mm_and_si128(_mm_srli_epi16(q, 2), m3));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 64 + 16 * h), _mm_and_si128(_mm_srli_epi16(q, 4), m3));
+            _mm_storeu_si128((__m128i *)(w + 128 * c + 96 + 16 * h), _mm_and_si128(_mm_srli_epi16(q, 6), m3));
+        }
+        return; }
+    case GQ_TQ2_0: {
+        const float d = gq_f16(gq_rd16(b + 64)); const __m128i m3 = _mm_set1_epi8(3), one = _mm_set1_epi8(1);
+        gq_set_g(sw, mw, 0, 16, d, 0.f);
+        for (int c = 0; c < 2; c++) for (int h = 0; h < 2; h++) {
+            __m128i q = _mm_loadu_si128((const __m128i *)(b + 32 * c + 16 * h));
+            for (int sh = 0; sh < 4; sh++)
+                _mm_storeu_si128((__m128i *)(w + 128 * c + 32 * sh + 16 * h), _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(q, 2 * sh), m3), one));
         }
         return; }
     default: break;
@@ -1497,9 +1790,49 @@ static inline void gq_quant_block_avx2(const float *v, int8_t *q, float *d, int3
     }
 }
 #endif
+#if defined(__SSSE3__) && !defined(__AVX2__)
+/* The same block quantizer in 128-bit lanes (pre-AVX2 x86: Sandy Bridge and
+ * earlier): identical d and 1/d scalars, cvtps rounding (lrintf's), clamp and
+ * per-16 sums, so codes, scales and sums are byte-identical to the reference
+ * and to the AVX2 block above; only the lane width differs. */
+static inline int32_t gq_hsum_epi32_sse(__m128i v) {
+    v = _mm_add_epi32(v, _mm_srli_si128(v, 8));
+    v = _mm_add_epi32(v, _mm_srli_si128(v, 4));
+    return _mm_cvtsi128_si32(v);
+}
+static inline void gq_quant_block_sse(const float *v, int8_t *q, float *d, int32_t *s16) {
+    const __m128 sign = _mm_set1_ps(-0.f);
+    __m128 a = _mm_setzero_ps();
+    __m128 vf[8];
+    for (int k = 0; k < 8; k++) {
+        vf[k] = _mm_loadu_ps(v + 4 * k);
+        a = _mm_max_ps(a, _mm_andnot_ps(sign, vf[k]));
+    }
+    a = _mm_max_ps(a, _mm_movehl_ps(a, a));
+    a = _mm_max_ss(a, _mm_movehdup_ps(a));
+    const float amax = _mm_cvtss_f32(a);
+    const float id = amax > 0.f ? 127.f / amax : 0.f;
+    *d = amax / 127.f;
+    const __m128 idv = _mm_set1_ps(id);
+    const __m128i lo = _mm_set1_epi32(-127), hi = _mm_set1_epi32(127);
+    __m128i qi[8];
+    for (int k = 0; k < 8; k++)
+        qi[k] = _mm_min_epi32(_mm_max_epi32(_mm_cvtps_epi32(_mm_mul_ps(vf[k], idv)), lo), hi);
+    __m128i p0 = _mm_packs_epi32(qi[0], qi[1]), p1 = _mm_packs_epi32(qi[2], qi[3]);
+    __m128i p2 = _mm_packs_epi32(qi[4], qi[5]), p3 = _mm_packs_epi32(qi[6], qi[7]);
+    _mm_storeu_si128((__m128i *)q, _mm_packs_epi16(p0, p1));
+    _mm_storeu_si128((__m128i *)(q + 16), _mm_packs_epi16(p2, p3));
+    if (s16) {
+        s16[0] = gq_hsum_epi32_sse(_mm_add_epi32(_mm_add_epi32(qi[0], qi[1]), _mm_add_epi32(qi[2], qi[3])));
+        s16[1] = gq_hsum_epi32_sse(_mm_add_epi32(_mm_add_epi32(qi[4], qi[5]), _mm_add_epi32(qi[6], qi[7])));
+    }
+}
+#endif
 static void gq_quant_act(const float *x, int64_t n, int8_t *xq, float *dx, int32_t *xs) {
 #if defined(__AVX2__)
     for (int64_t b = 0; b < n / 32; b++) gq_quant_block_avx2(x + b * 32, xq + b * 32, dx + b, xs + 2 * b);
+#elif defined(__SSSE3__)
+    for (int64_t b = 0; b < n / 32; b++) gq_quant_block_sse(x + b * 32, xq + b * 32, dx + b, xs + 2 * b);
 #else
     gq_quant_act_ref(x, n, xq, dx, xs);
 #endif
@@ -1521,6 +1854,29 @@ static float gq_dot_i8(const int8_t *w8, const float *sw, const float *mw, int h
         vacc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p), sc, vacc);
     }
     __m128 h = _mm_add_ps(_mm256_castps256_ps128(vacc), _mm256_extractf128_ps(vacc, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
+    acc = _mm_cvtss_f32(h);
+#elif defined(__SSSE3__)
+    /* Pre-AVX2 x86 (Sandy Bridge): the AVX2 lane arithmetic in 128 bit. The
+     * integer lane sums are exact (maddubs of |w| by sign(x, w) — pair sums fit
+     * i16 because the quantizer clamps |x| to 127); the float step is mul+add
+     * where AVX2 has FMA, the same 1–2 ULP tier difference the scalar fallback
+     * already had against AVX2. Lanes 0..3 are group 2b, 4..7 group 2b+1, as
+     * in the AVX2 kernel, and the reduction tree is the same. */
+    __m128 vacc0 = _mm_setzero_ps(), vacc1 = _mm_setzero_ps();
+    const __m128i one16 = _mm_set1_epi16(1);
+    for (int64_t b = 0; b < n / 32; b++) {
+        __m128i w0 = _mm_loadu_si128((const __m128i *)(w8 + b * 32));
+        __m128i x0 = _mm_loadu_si128((const __m128i *)(xq + b * 32));
+        __m128i w1 = _mm_loadu_si128((const __m128i *)(w8 + b * 32 + 16));
+        __m128i x1 = _mm_loadu_si128((const __m128i *)(xq + b * 32 + 16));
+        __m128i p0 = _mm_madd_epi16(_mm_maddubs_epi16(_mm_abs_epi8(w0), _mm_sign_epi8(x0, w0)), one16);
+        __m128i p1 = _mm_madd_epi16(_mm_maddubs_epi16(_mm_abs_epi8(w1), _mm_sign_epi8(x1, w1)), one16);
+        const float d = dx[b];
+        vacc0 = _mm_add_ps(_mm_mul_ps(_mm_cvtepi32_ps(p0), _mm_set1_ps(sw[2 * b] * d)), vacc0);
+        vacc1 = _mm_add_ps(_mm_mul_ps(_mm_cvtepi32_ps(p1), _mm_set1_ps(sw[2 * b + 1] * d)), vacc1);
+    }
+    __m128 h = _mm_add_ps(vacc0, vacc1);
     h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
     acc = _mm_cvtss_f32(h);
 #elif defined(__ARM_NEON) && defined(__aarch64__)
@@ -1573,6 +1929,25 @@ static inline float gq_dot_q8_0(const uint8_t *row, const int8_t *xq, const floa
     __m128 h = _mm_add_ps(_mm256_castps256_ps128(vacc), _mm256_extractf128_ps(vacc, 1));
     h = _mm_add_ps(h, _mm_movehl_ps(h, h)); h = _mm_add_ss(h, _mm_movehdup_ps(h));
     acc = _mm_cvtss_f32(h);
+#elif defined(__SSSE3__)
+    /* The same integer lane sums in 128 bit (see gq_dot_i8's SSSE3 tier); one
+     * scale per block, so the two halves' int32 lanes add exactly before the
+     * single mul+add. */
+    __m128 vacc = _mm_setzero_ps();
+    const __m128i one16 = _mm_set1_epi16(1);
+    for (int64_t b = 0; b < n / 32; b++) {
+        const uint8_t *blk = row + b * 34;
+        __m128i w0 = _mm_loadu_si128((const __m128i *)(blk + 2));
+        __m128i x0 = _mm_loadu_si128((const __m128i *)(xq + b * 32));
+        __m128i w1 = _mm_loadu_si128((const __m128i *)(blk + 18));
+        __m128i x1 = _mm_loadu_si128((const __m128i *)(xq + b * 32 + 16));
+        __m128i p = _mm_add_epi32(_mm_madd_epi16(_mm_maddubs_epi16(_mm_abs_epi8(w0), _mm_sign_epi8(x0, w0)), one16),
+                                  _mm_madd_epi16(_mm_maddubs_epi16(_mm_abs_epi8(w1), _mm_sign_epi8(x1, w1)), one16));
+        vacc = _mm_add_ps(_mm_mul_ps(_mm_cvtepi32_ps(p), _mm_set1_ps(gq_f16(gq_rd16(blk)) * dx[b])), vacc);
+    }
+    __m128 h = _mm_add_ps(vacc, _mm_movehl_ps(vacc, vacc));
+    h = _mm_add_ss(h, _mm_movehdup_ps(h));
+    acc = _mm_cvtss_f32(h);
 #elif defined(__ARM_NEON) && defined(__aarch64__)
     float32x4_t vacc = vdupq_n_f32(0.f);
     for (int64_t b = 0; b < n / 32; b++) {
@@ -1612,6 +1987,10 @@ static inline void gq_lane_sums(const int8_t *q, int64_t n, int32_t *l4) {
     const __m256i one8 = _mm256_set1_epi8(1), one16 = _mm256_set1_epi16(1);
     for (; k + 8 <= n / 4; k += 8)   /* 1 x q per byte, pairs then quads: exact */
         _mm256_storeu_si256((__m256i *)(l4 + k), _mm256_madd_epi16(_mm256_maddubs_epi16(one8, _mm256_loadu_si256((const __m256i *)(q + 4 * k))), one16));
+#elif defined(__SSSE3__)
+    const __m128i one8 = _mm_set1_epi8(1), one16 = _mm_set1_epi16(1);
+    for (; k + 4 <= n / 4; k += 4)   /* the same pairs then quads in 128 bit: exact */
+        _mm_storeu_si128((__m128i *)(l4 + k), _mm_madd_epi16(_mm_maddubs_epi16(one8, _mm_loadu_si128((const __m128i *)(q + 4 * k))), one16));
 #endif
     for (; k < n / 4; k++) l4[k] = (int32_t)q[4 * k] + q[4 * k + 1] + q[4 * k + 2] + q[4 * k + 3];
 }
