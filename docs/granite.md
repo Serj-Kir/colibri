@@ -23,10 +23,14 @@ Q4_K_M and links it the same way.
 
 ## Engine notes
 
-- `c/granite.c`, CPU only. Every weight is mapped and read each token (a dense
+- `c/granite.c`. Every weight is mapped and read each token (a dense
   model has no experts to stream), so the page cache is the residency tier:
   5.3 GB of Q4_K_M weights want ~10 GB of RAM to stay resident, more with a long
-  context's f32 KV cache.
+  context's f32 KV cache. With a CUDA build (`make granite CUDA=1` in `c/`) and
+  `COLI_CUDA=1`, the GGUF block matmuls run on the card instead (weights
+  uploaded once as the file's blocks, activations host-side, per-matrix CPU
+  fallback when the card cannot take a matrix); the setup offers that build
+  when an NVIDIA card and toolkit are present.
 - One conversation at a time (`concurrent=1`): prompt tokens are matched
   against the resident history and only the new tail is prefilled.
 - Context defaults to 4096 (`CTX` raises it; the file carries 131072). The KV
@@ -43,7 +47,7 @@ Q4_K_M and links it the same way.
 ## Limits
 
 - GGUF only, single file part set as published (split parts are read through
-  the same mapping per part). No Vulkan/CUDA/Metal backend yet: the planner
-  offers the CPU only.
+  the same mapping per part). CUDA is the only accelerator path (the GGUF
+  block matmuls); there is no Vulkan or Metal backend yet.
 - No logprobs/echo channel: requests asking for per-token logprobs are
   refused by the engine instead of answered with a hole.

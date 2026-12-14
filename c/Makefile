@@ -1664,14 +1664,19 @@ olmoe$(EXE): olmoe.c $(CHAIN_CUDA_OBJ) $(VK_OBJ) $(VK_SPV) .build-config
 	$(CC) $(CFLAGS) olmoe.c $(CHAIN_CUDA_OBJ) $(VK_OBJ) -o olmoe$(EXE) $(LDFLAGS)
 
 # Granite dense GGUF engine (granite.c: TwIL-8B and other GraniteForCausalLM
-# GGUFs). CPU only: the weights stay memory-mapped and every row kernel is the
-# shared ggml_quants.h one, so no GPU objects link here.
+# GGUFs). The weights stay memory-mapped on the CPU side; with CUDA=1 the GGUF
+# block matmuls run on the card through the shared CUDA backend (backend_cuda.o
+# via CHAIN_CUDA_OBJ, as laya), falling back per matrix to the CPU kernels.
 ifneq ($(EXE),)
 .PHONY: granite
 granite: granite$(EXE)
 endif
-granite$(EXE): granite.c .build-config
-	$(CC) $(CFLAGS) granite.c -o granite$(EXE) $(LDFLAGS)
+granite$(EXE): granite.c $(CHAIN_CUDA_OBJ) .build-config
+	$(CC) $(CFLAGS) granite.c $(CHAIN_CUDA_OBJ) -o granite$(EXE) $(LDFLAGS)
+
+.PHONY: granite-tiny-check
+granite-tiny-check: granite$(EXE)
+	GRANITE_TINY_REQUIRED=1 $(PYTHON) -m unittest -v tests.test_granite_tiny
 
 # Qwen3.6-35B-A3B engine (hybrid Gated Attention + Gated DeltaNet + streaming
 # MoE). With CUDA=1 the optional VRAM expert tier (qwen36_tier.c) is compiled

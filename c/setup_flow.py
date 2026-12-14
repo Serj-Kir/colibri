@@ -500,6 +500,7 @@ CUDA_ENGINES = {
     "inkling": {"object": "backend_cuda_ink.o"},
     "olmoe": {"object": "backend_cuda.o"},
     "laya": {"object": "backend_cuda.o"},
+    "granite": {"object": "backend_cuda.o"},
     "gliner_decide": {"object": "backend_cuda.o"},
     "qwen_image": {"object": "backend_cuda.o"},
     "deepseek_v4": {"object": "backend_cuda_dsv4.o", "min_compute": 60,

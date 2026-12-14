@@ -1614,9 +1614,10 @@ FAMILIES = (
         planner_id="granite_gqa",
         planner_geometry=_granite_geometry,
         planner_unsupported_reason="",
-        # CPU only: granite.c has no Vulkan/CUDA path, so the setup never
-        # offers (or builds) an accelerator backend for this family.
-        supports_accelerator=False,
+        # CUDA only accelerator: granite.c uploads the GGUF block matmuls to
+        # the card with CUDA=1 (backend_cuda.o); there is no Vulkan path, so
+        # the setup offers CUDA or the CPU for this family.
+        supports_accelerator=True,
         expert_inventory=lambda _name, _size, _config, _dtype=None: (),
         config_section="root",
         # One resident conversation: the engine is single-slot (CAPS

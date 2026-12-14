@@ -50,6 +50,9 @@ static inline float *falloc(int64_t n) { return coli_falloc(n); }
 
 #include "ggml_quants.h"
 #include "gguf.h"
+#ifdef COLI_CUDA
+#include "backend_cuda.h"   /* coli_cuda_tensor_upload/matmul: GGUF blocks on the card (fmt 100+t) */
+#endif
 #include "serve_codec.h"
 #include "serve_budget.h"
 #include "load_fail.h"
@@ -70,6 +73,8 @@ typedef struct {
     int64_t rows;             /* output dim (ne[1]) */
     const uint8_t *ptr;       /* first row, in the mapping */
     int64_t rb;               /* row bytes */
+    void *ct;                 /* ColiCudaTensor* once uploaded (CUDA builds) */
+    int ct_state;             /* 0 untried, 1 on the device, -1 stays on the CPU */
 } GMat;
 
 typedef struct {
@@ -106,7 +111,7 @@ static GMat load_mat(Model *m, const char *name, int64_t rows, int64_t cols, int
     const gguf_tensor *t = gguf_find(&m->gg, nm);
     if (!t) {
         if (required) coli_load_fail(COLI_LOAD_FAIL_FORMAT, "missing tensor %s", nm);
-        GMat z = { GQ_F32, 0, NULL, 0 };
+        GMat z = { GQ_F32, 0, NULL, 0, NULL, 0 };
         return z;
     }
     if (t->n_dims != 2 || t->ne[0] != cols || t->ne[1] != rows)
@@ -117,7 +122,7 @@ static GMat load_mat(Model *m, const char *name, int64_t rows, int64_t cols, int
                        (long long)cols, (long long)rows);
     int64_t rb = gq_row_bytes(t->type, cols);
     if (rb < 0) coli_load_fail(COLI_LOAD_FAIL_UNSUPPORTED, "%s: type %d has no row form", nm, t->type);
-    GMat w = { t->type, rows, tensor_ptr(m, t), rb };
+    GMat w = { t->type, rows, tensor_ptr(m, t), rb, NULL, 0 };
     return w;
 }
 
@@ -306,9 +311,54 @@ static void rmsnorm(float *dst, const float *x, const float *w, int n, float eps
     for (int i = 0; i < n; i++) dst[i] = x[i] * inv * w[i];
 }
 
+#ifdef COLI_CUDA
+static int g_cuda_dev = -1;
+
+/* COLI_CUDA=1: the GGUF block matmuls run on the card (weights uploaded once,
+ * activations stay host-side; a matrix the device cannot take stays on the
+ * CPU). Without it, or when the device does not come up, everything is CPU. */
+static void granite_cuda_init(void) {
+    const char *e = getenv("COLI_CUDA");
+    if (!e || !*e || !strcmp(e, "0")) return;
+    const char *gl = getenv("COLI_GPUS");
+    if (!gl || !*gl) gl = getenv("COLI_GPU");
+    int dev = gl && *gl ? atoi(gl) : 0;
+    if (dev < 0 || dev >= coli_cuda_available_device_count() || !coli_cuda_init(&dev, 1)) {
+        fprintf(stderr, "[CUDA] granite: device %d did not come up: the CPU\n", dev);
+        return;
+    }
+    g_cuda_dev = dev;
+    atexit(coli_cuda_shutdown);
+    fprintf(stderr, "[CUDA] granite: GGUF matmuls on device %d\n", dev);
+}
+#endif
+
 /* y[S][O] = x[S][I] @ W^T with W rows of ggml type w->type. */
-static void matmul_rows(Model *m, float *y, const float *x, int S, int I, int O, const GMat *w) {
+static void matmul_rows(Model *m, float *y, const float *x, int S, int I, int O, GMat *w) {
     (void)m;
+#ifdef COLI_CUDA
+    if (g_cuda_dev >= 0 && w->ct_state >= 0) {
+        int fmt = -1;
+        if (w->type == GQ_F32) fmt = 0;
+        else if (w->type == GQ_BF16) fmt = 9;
+        else if (gq_has_int(w->type)) {
+            int be = coli_cuda_block_elems(100 + w->type);
+            if (be > 0 && I % be == 0 && I % 32 == 0) fmt = 100 + w->type;
+        }
+        if (fmt >= 0) {
+            if (w->ct_state == 0) {
+                ColiCudaTensor *t = NULL;
+                if (coli_cuda_tensor_upload(&t, w->ptr, NULL, fmt, I, O, g_cuda_dev)) { w->ct = t; w->ct_state = 1; }
+                else w->ct_state = -1;
+            }
+            if (w->ct_state == 1) {
+                if (coli_cuda_matmul((ColiCudaTensor **)&w->ct, y, x, w->ptr, NULL, fmt, S, I, O, g_cuda_dev, 0))
+                    return;
+                w->ct_state = -1;   /* a failed call: recompute on the CPU below */
+            }
+        }
+    }
+#endif
     if (w->type == GQ_F32) {
         #pragma omp parallel for schedule(static)
         for (int o = 0; o < O; o++) {
@@ -896,6 +946,9 @@ int main(int argc, char **argv) {
     static Model m;
     double t0 = now_s();
     model_load(&m, snap);
+#ifdef COLI_CUDA
+    granite_cuda_init();
+#endif
     int ctx = getenv("CTX") ? atoi(getenv("CTX")) : 4096;
     if (ctx < 1) ctx = 4096;
     if (ctx > m.ctx) ctx = m.ctx;
