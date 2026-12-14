@@ -1332,6 +1332,8 @@ def _parse_family_tool_calls(reply, tools, tool_reply, track_spans):
         return parse_mistral_tool_calls(reply, tools) + (None, None)
     if ARCH == "inkling" and chat_flavor() == "inkling2":
         return parse_inkling2_tool_calls(reply, tools) + (None, None)
+    if ARCH == "granite":
+        return parse_granite_tool_calls(reply, tools) + (None, None)
     if ARCH == "mimo":
         return _parse_mimo_tool_calls(reply, tools, track_spans)
     return _parse_tool_calls(reply, tools, track_spans)
@@ -1353,6 +1355,8 @@ def _tool_stream_markers():
         return (ML4_CALLS,)
     if ARCH == "inkling" and chat_flavor() == "inkling2":
         return (INK2_CALL_OPEN,)
+    if ARCH == "granite":
+        return (GRANITE_TOOL_OPEN,)
     return (BOX_START,)
 
 
@@ -1480,7 +1484,7 @@ class ToolTextStream:
 
 
 ARCH = "glm"   # set in main(): a family id from family_registry (glm | inkling |
-               # kimi | olmoe | qwen36 | qwen38 | deepseek_v4)
+               # kimi | olmoe | qwen36 | qwen38 | deepseek_v4 | granite)
 # The chat template the model was trained on, when it is not its engine family's (#1757):
 # Qwen3.8-27B is a dense Qwen3.5-architecture model, so the qwen36 engine runs it, but it
 # ships Qwen3.8's chat_template.jinja (the same file, sha256 c3cf9e34, that the qwen38
@@ -3083,6 +3087,194 @@ def parse_muse_tool_calls(reply, tools):
         rest = rest[end + len(MUSE_ATEM_CLOSE):]
     text = re.sub(re.escape(THINK_OPEN) + ".*?(?:" + re.escape(THINK_CLOSE) + "|$)", "", "".join(content), flags=re.S)
     text = text.replace(THINK_CLOSE, "").replace("<|eot|>", "")
+    return text.strip(), calls
+
+
+GRANITE_TOOL_OPEN = "<tool_call>"
+GRANITE_TOOL_CLOSE = "</tool_call>"
+_GRANITE_CALL = re.compile(r"<tool_call>\s*<function=([^>\n]+)>\n?(.*?)</function>\s*</tool_call>", re.S)
+_GRANITE_PARAM = re.compile(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", re.S)
+_GRANITE_TOOLS_NOTE = (
+    "\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n"
+    "<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n"
+    "<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n"
+    "</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n"
+    "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within "
+    "<tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n"
+    "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n"
+    "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>")
+
+
+def _granite_tool_json(tool):
+    """One tool as the template's tool_to_json macro writes it: keys in order,
+    defer_loading/strict dropped, values JSON with sorted object keys."""
+    fn = tool.get("function", tool) if isinstance(tool, dict) else {}
+    if not isinstance(fn, dict):
+        return "{}"
+    parts = []
+    for k, v in fn.items():
+        if k in ("defer_loading", "strict"):
+            continue
+        parts.append(json.dumps(str(k), ensure_ascii=False) + ": " +
+                     json.dumps(v, ensure_ascii=False, sort_keys=True))
+    return "{" + ", ".join(parts) + "}"
+
+
+def _granite_arg_value(value):
+    """A history argument as the template writes it: JSON for mappings and
+    sequences, the plain string form for scalars."""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _granite_strip_think(text):
+    """An old assistant turn's content with its reasoning cut, as the template
+    truncates history thinking: what follows the last </think> (or precedes an
+    unclosed <think>), under a closed empty think block."""
+    if THINK_CLOSE in text:
+        text = text.split(THINK_CLOSE)[-1]
+    elif THINK_OPEN in text:
+        text = text.split(THINK_OPEN)[0]
+    return THINK_OPEN + THINK_CLOSE + text.strip()
+
+
+def render_chat_granite(messages, enable_thinking=None, reasoning_effort=None, tools=None,
+                        tool_choice=None, add_generation_prompt=True, preserve_thinking=False):
+    """Granite 4.x / TwIL's chat_template.jinja, rendered by hand: an always-present
+    system turn (empty when the request has no system message, tools riding inside
+    it), <think> reasoning the prompt opens (or closes when thinking is off), past
+    turns' reasoning truncated to an empty think block, low effort marked on the
+    last user turn, and XML <tool_call><function=..><parameter=..> calls."""
+    if not isinstance(messages, list) or not messages:
+        raise APIError(400, "`messages` must be a non-empty array.", "messages")
+    if tool_choice == "none":
+        tools = None
+    if enable_thinking is None:
+        enable_thinking = True
+    truncate = not preserve_thinking
+    low_effort = reasoning_effort == "low"
+
+    def text_of(message, index):
+        raw = message.get("content")
+        return content_text(raw, f"messages.{index}.content") if raw is not None else ""
+
+    system_text = ""
+    loop_messages = messages
+    first = messages[0]
+    if isinstance(first, dict) and first.get("role") == "system":
+        system_text = text_of(first, 0)
+        loop_messages = messages[1:]
+    last_user_idx = -1
+    for i, m in enumerate(loop_messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            last_user_idx = i
+
+    parts = ["<|im_start|>system\n" + system_text]
+    shown_tools = []
+    for tool in tools or []:
+        fn = tool.get("function", tool) if isinstance(tool, dict) else {}
+        if isinstance(fn, dict) and fn.get("defer_loading"):
+            continue
+        shown_tools.append(tool)
+    if shown_tools:
+        if system_text:
+            parts.append("\n\n")
+        parts.append("\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>")
+        for tool in shown_tools:
+            parts.append("\n" + _granite_tool_json(tool))
+        parts.append("\n</tools>" + _GRANITE_TOOLS_NOTE)
+    parts.append("<|im_end|>\n")
+
+    for index, message in enumerate(loop_messages):
+        if not isinstance(message, dict):
+            raise APIError(400, "Each message must be an object.", f"messages.{index}")
+        role = message.get("role")
+        if role not in ("system", "developer", "user", "assistant", "tool"):
+            raise APIError(400, f"Unsupported role {role!r}.", f"messages.{index}.role")
+        truncated = truncate and index < last_user_idx
+        if role == "tool":
+            prev = loop_messages[index - 1] if index > 0 else None
+            if not (isinstance(prev, dict) and prev.get("role") == "tool"):
+                parts.append("<|im_start|>user\n")
+            parts.append("<tool_response>\n" + text_of(message, index) + "\n</tool_response>\n")
+            nxt = loop_messages[index + 1] if index + 1 < len(loop_messages) else None
+            if index + 1 == len(loop_messages) or not (isinstance(nxt, dict) and nxt.get("role") == "tool"):
+                parts.append("<|im_end|>\n")
+            continue
+        if role in ("system", "developer", "user"):
+            text = text_of(message, index)
+            if role == "user" and low_effort and index == last_user_idx:
+                text += "\n\n{reasoning effort: low}"
+            parts.append(f"<|im_start|>{role}\n{text}<|im_end|>\n")
+            continue
+        # assistant
+        content = text_of(message, index)
+        rc = message.get("reasoning_content")
+        if isinstance(rc, str) and rc.strip():
+            content = THINK_OPEN + "\n" + rc + "\n" + THINK_CLOSE + "\n" + content
+        elif THINK_OPEN not in content and THINK_CLOSE not in content:
+            content = THINK_OPEN + THINK_CLOSE + content
+        calls = message.get("tool_calls") or []
+        if truncated:
+            content = _granite_strip_think(content)
+        parts.append("<|im_start|>assistant\n")
+        if calls:
+            if content.strip():
+                parts.append(content.strip() + "\n")
+            else:
+                parts.append(THINK_OPEN + THINK_CLOSE)
+            for call in calls:
+                fn = call.get("function", call) if isinstance(call, dict) else {}
+                if not isinstance(fn, dict):
+                    continue
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                parts.append(f"<tool_call>\n<function={fn.get('name', '')}>\n")
+                for k, v in args.items():
+                    parts.append(f"<parameter={k}>\n{_granite_arg_value(v)}\n</parameter>\n")
+                parts.append("</function>\n</tool_call>\n")
+            parts.append("<|im_end|>\n")
+        else:
+            parts.append(content.strip() + "<|im_end|>\n")
+    if add_generation_prompt:
+        parts.append("<|im_start|>assistant\n" + (THINK_OPEN + "\n" if enable_thinking else THINK_OPEN + THINK_CLOSE))
+    return "".join(parts)
+
+
+def parse_granite_tool_calls(reply, tools):
+    """Granite/TwIL calls: <tool_call><function=NAME><parameter=K>VALUE</parameter> blocks,
+    parameter values typed by the tool's schema (JSON for non-strings, as written for
+    strings). Returns (content, tool_calls); an unfinished block is cut from the content."""
+    schemas, roots = {}, {}
+    for tool in tools or []:
+        fn = tool.get("function", tool) if isinstance(tool, dict) else {}
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            schemas[fn["name"]] = ((fn.get("parameters") or {}).get("properties") or {})
+            roots[fn["name"]] = fn.get("parameters")
+    calls, content, pos = [], [], 0
+    for m in _GRANITE_CALL.finditer(reply):
+        content.append(reply[pos:m.start()])
+        name = m.group(1).strip()
+        props = schemas.get(name, {})
+        args = {}
+        for pm in _GRANITE_PARAM.finditer(m.group(2)):
+            key = pm.group(1).strip()
+            args[key] = _muse_value(pm.group(2), props.get(key), roots.get(name))
+        calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
+                      "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False, allow_nan=False)}})
+        pos = m.end()
+    tail = reply[pos:]
+    cut = tail.find(GRANITE_TOOL_OPEN)
+    content.append(tail if cut < 0 else tail[:cut])
+    text = re.sub(re.escape(THINK_OPEN) + ".*?(?:" + re.escape(THINK_CLOSE) + "|$)", "", "".join(content), flags=re.S)
+    text = text.replace(THINK_CLOSE, "").replace(THINK_OPEN, "")
     return text.strip(), calls
 
 
@@ -5724,6 +5916,8 @@ def default_reasoning_effort():
         return "xhigh"
     if ARCH == "mimo" or chat_flavor() in ("lfm3", "qwen4") or os.environ.get("COLI_THINK", "0") == "1":
         return "high"
+    if ARCH == "granite":   # the template thinks by default; only an explicit low turns it down
+        return "high"
     return None
 
 
@@ -5818,6 +6012,9 @@ def render_chat_for_arch(messages, enable_thinking=False, reasoning_effort=None,
     if ARCH == "mimo":
         return render_chat_mimo(messages, enable_thinking, reasoning_effort, tools,
                                 tool_choice, add_generation_prompt)
+    if ARCH == "granite":
+        return render_chat_granite(messages, enable_thinking, reasoning_effort, tools,
+                                   tool_choice, add_generation_prompt, preserve_thinking)
     return render_chat(messages, enable_thinking, reasoning_effort, tools, tool_choice)
 
 
