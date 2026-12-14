@@ -585,6 +585,24 @@ def _olmoe_geometry(config, context, _model_dir):
     return PlannerGeometry(state, 0, 0, experts)
 
 
+def _granite_geometry(config, context, _model_dir):
+    """Dense GQA: granite.c keeps one f32 K and V per layer at
+    num_key_value_heads * head_dim (head_dim from the config's head_dim when the
+    checkpoint carries it, else hidden/heads). No experts, no recurrent state:
+    the mapped weights are the resident set and the KV is the only
+    context-sized term."""
+    layers = _required_int(config, "num_hidden_layers", "granite")
+    heads = _required_int(config, "num_attention_heads", "granite")
+    kv_heads = _required_int(config, "num_key_value_heads", "granite")
+    head_dim = config.get("head_dim")
+    if not isinstance(head_dim, int) or isinstance(head_dim, bool) or head_dim < 1:
+        head_dim = _required_int(config, "hidden_size", "granite") // heads
+    if head_dim < 1:
+        raise ValueError("granite: hidden_size is smaller than num_attention_heads")
+    state = layers * context * kv_heads * head_dim * 2 * 4
+    return PlannerGeometry(state, 0, 0, 0, dense=True)
+
+
 
 def _kimi_geometry(config, context, _model_dir):
     """Kimi K3: hybrid -- 69 KDA (recurrent) + 24 gated MLA layers.
@@ -1578,6 +1596,38 @@ FAMILIES = (
         has_gateway_adapter=True,
         has_cli_adapter=True,
         tune_prompt_template="<|user|>\n{prompt}\n<|assistant|>\n",
+    ),
+    FamilyDescriptor(
+        id="granite",
+        model_types=("granite",),
+        display_name="Granite",
+        display_scale="8B",
+        engine_artifact="granite",
+        engine_aliases=(),
+        engine_group="granite",
+        internal_arch="granite",
+        build_target="granite",
+        process_names=("granite",),
+        default_model_id="granite-colibri",
+        cli_adapter="granite",
+        gateway_adapter="granite",
+        planner_id="granite_gqa",
+        planner_geometry=_granite_geometry,
+        planner_unsupported_reason="",
+        # CPU only: granite.c has no Vulkan/CUDA path, so the setup never
+        # offers (or builds) an accelerator backend for this family.
+        supports_accelerator=False,
+        expert_inventory=lambda _name, _size, _config, _dtype=None: (),
+        config_section="root",
+        # One resident conversation: the engine is single-slot (CAPS
+        # concurrent=1) with an f32 KV cache, so the gateway queues instead of
+        # multiplexing. implicit_cap 0: a dense engine has no expert cache to
+        # size from a cap.
+        limits=FamilyLimits(4096, 131072, 1024, 4096, 1, 0, "CTX"),
+        capabilities=FamilyCapabilities(True, False, False, True),
+        has_gateway_adapter=True,
+        has_cli_adapter=True,
+        tune_prompt_template="<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n",
     ),
     FamilyDescriptor(
         id="qwen36",
