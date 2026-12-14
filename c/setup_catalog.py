@@ -174,6 +174,18 @@ CATALOG = (
         license_note="Apache 2.0; Prism ML asks for \"Created using Bonsai by Prism ML\" where it is deployed",
         resident_gb=2.56, experts_gb=0.0, dense_read_gb=2.27, active_gb=2.27, layers=32, backends=("cuda", "vulkan", "cpu"), default_pick=False),
     CatalogModel(
+        id="twil-8b", family="granite", name="TwIL-8B Q4_K_M (balanced)",
+        repo="webAI-Official/TwIL-8B",
+        include=("TwIL-8B-Q4_K_M-balanced.gguf",), disk_gb=5.35,
+        # Dense 8B: every weight is mapped and read each token (5.35 GB), plus the
+        # f32 KV at the 4096 default context (1.3 GB) and the system; below 10 GB
+        # every token faults pages back in.
+        ram_min_gb=10, ram_good_gb=16, dense_gb=5.35, rank=24, size_class="small",
+        summary="Granite 4.2 8B dense reasoning model fine-tuned by webAI (GRPO), with thinking and tools; the author's Q4_K_M GGUF",
+        post_install=(("gguf_link", "gguf.json"),), prebuilt_since="2.5.0", doc="docs/granite.md",
+        license_note="webAI non-commercial license 1.0",
+        resident_gb=5.35, experts_gb=0.0, dense_read_gb=5.3, active_gb=5.3, layers=40, tpf=1.0),
+    CatalogModel(
         id="bonsai-4b", family="qwen36", name="Ternary-Bonsai-2-4B Q2_0",
         repo="prism-ml/Ternary-Bonsai-2-4B-gguf",
         include=("Ternary-Bonsai-2-4B-Q2_0.gguf",), disk_gb=1.21,

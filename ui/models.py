@@ -81,7 +81,7 @@ GGUF_FAMILY = {"qwen35moe": "qwen36", "qwen35": "qwen36", "qwen3moe": "qwen36", 
                "flint": "qwen36", "muse-spark": "qwen36", "lfm3": "qwen36", "qwen4exp": "qwen38",
                "deepseek4": "deepseek_v4", "deepseek41": "deepseek_v41", "inkling": "inkling",
                "glm5-next": "glm53", "glm-dsa": "glm", "mistral-large4": "glm", "mimo2": "mimo",
-               "kimi-k3": "kimi", "olmoe": "olmoe"}
+               "kimi-k3": "kimi", "olmoe": "olmoe", "granite": "granite"}
 
 
 def gguf_arches():
