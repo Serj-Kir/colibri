@@ -945,9 +945,11 @@ def hf_search(q, limit=40):
     return out
 
 
-def _gguf_parse(buf):
+def _gguf_parse_py(buf):
     """Metadata and tensor table of a GGUF header held in buf. IndexError when buf is too
-    short (the caller reads more)."""
+    short (the caller reads more). This is the reference implementation; `_gguf_parse`
+    uses the optional Rust accelerator (rust/gguf_header) when it is built and falls
+    back to this otherwise, with identical results and exceptions."""
     o = [0]
 
     def rd(fmt):
@@ -1002,6 +1004,82 @@ def _gguf_parse(buf):
         tensors.append((name, rd("<Q")))
     align = meta.get("general.alignment", 32)
     return meta, tensors, (o[0] + align - 1) // align * align
+
+
+_gguf_rs = None      # (ctypes, lib) once loaded; False when unavailable
+_gguf_rs_lock = threading.Lock()
+
+
+def _gguf_rs_load():
+    """The optional Rust GGUF parser (rust/gguf_header, C ABI over ctypes, stdlib
+    only), or None. Loaded once, lazily; any failure leaves the Python parser."""
+    global _gguf_rs
+    if _gguf_rs is not None:
+        return _gguf_rs or None
+    with _gguf_rs_lock:
+        if _gguf_rs is not None:
+            return _gguf_rs or None
+        _gguf_rs = False
+        try:
+            import ctypes
+            names = ("libcoli_gguf.so", "libcoli_gguf.dylib", "coli_gguf.dll")
+            roots = [os.path.join(_UP, "rust", "gguf_header", "target", "release"),
+                     os.path.join(_UP, "rust", "gguf_header")]
+            if os.environ.get("COLI_GGUF_RS"):
+                roots.insert(0, os.environ["COLI_GGUF_RS"])    # a library file, or its directory
+            for root in roots:
+                candidates = [root] if os.path.isfile(root) else [os.path.join(root, n) for n in names]
+                for path in candidates:
+                    if not os.path.isfile(path):
+                        continue
+                    try:
+                        lib = ctypes.CDLL(path)
+                    except Exception:    # noqa: BLE001 - wrong arch/platform: try the next
+                        continue
+                    lib.coli_gguf_parse.restype = ctypes.c_int
+                    lib.coli_gguf_parse.argtypes = [ctypes.c_char_p, ctypes.c_size_t,
+                        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                        ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_int64)]
+                    lib.coli_gguf_free.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+                    lib.coli_gguf_free.restype = None
+                    _gguf_rs = (ctypes, lib)
+                    break
+                if _gguf_rs:
+                    break
+        except Exception:    # noqa: BLE001 - no accelerator is never an error
+            _gguf_rs = False
+        return _gguf_rs or None
+
+
+def _gguf_parse(buf):
+    rs = _gguf_rs_load()
+    if rs is None:
+        return _gguf_parse_py(buf)
+    ctypes, lib = rs
+    if not isinstance(buf, bytes):
+        buf = bytes(buf)
+    out, ln, cap, aux = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_size_t(), ctypes.c_int64()
+    rc = lib.coli_gguf_parse(buf, len(buf), ctypes.byref(out), ctypes.byref(ln),
+                             ctypes.byref(cap), ctypes.byref(aux))
+    if rc == 1:
+        raise IndexError
+    if rc == 2:
+        raise ValueError("not a GGUF")
+    if rc == 3:
+        raise KeyError(aux.value)
+    if rc == 4:
+        raise TypeError("unsupported operand type(s) for +: 'int' and 'str'")
+    if rc == 5:
+        raise ZeroDivisionError("division by zero")
+    if rc == 6:
+        raise RecursionError("maximum recursion depth exceeded")
+    if rc != 0 or not out.value:
+        return _gguf_parse_py(buf)
+    try:
+        d = json.loads(ctypes.string_at(out.value, ln.value))
+    finally:
+        lib.coli_gguf_free(out, ln.value, cap.value)
+    return d["meta"], [tuple(t) for t in d["tensors"]], d["start"]
 
 
 def gguf_geometry(parts):

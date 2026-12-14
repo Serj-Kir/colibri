@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+rust/*/target/
 
 # binari compilati (si rigenerano con make / coli build)
 c/colibri
